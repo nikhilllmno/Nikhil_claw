@@ -300,7 +300,9 @@ async def test_a_lease_lost_during_reconfirm_starts_no_resume(
     assert len(harness.runtime.requests) == 1, "the worker started a run it does not own"
 
 
-async def ended_codes(engine: AsyncEngine, run_id: uuid.UUID) -> list[tuple[str, str, str]]:
+async def ended_codes(
+    engine: AsyncEngine, org_id: uuid.UUID, run_id: uuid.UUID
+) -> list[tuple[str, str, str]]:
     """The ``run.failed`` and ``run.cancelled`` audit rows of the run (Section 18.4)."""
     async with engine.connect() as connection:
         rows = await connection.execute(
@@ -309,6 +311,7 @@ async def ended_codes(engine: AsyncEngine, run_id: uuid.UUID) -> list[tuple[str,
                 AuditEntry.details["failure_code"].astext,
                 AuditEntry.details["ended_by"].astext,
             ).where(
+                AuditEntry.org_id == org_id,
                 AuditEntry.run_id == run_id,
                 AuditEntry.action.in_(("run.failed", "run.cancelled")),
             )
@@ -331,7 +334,9 @@ async def test_a_user_cancels_a_running_run(engine: AsyncEngine, tenant: Tenant)
     row = await harness.run(run_id)
     assert (row.status, row.failure_code) == ("cancelled", "cancelled")
     assert harness.ended == [(str(tenant.org), str(run_id))]
-    assert await ended_codes(engine, run_id) == [("run.cancelled", "cancelled", "worker")]
+    assert await ended_codes(engine, tenant.org, run_id) == [
+        ("run.cancelled", "cancelled", "worker")
+    ]
 
 
 async def test_a_run_longer_than_its_wall_time_fails(engine: AsyncEngine) -> None:
@@ -347,7 +352,7 @@ async def test_a_run_longer_than_its_wall_time_fails(engine: AsyncEngine) -> Non
     row = await harness.run(run_id)
     assert (row.status, row.failure_code) == ("failed", "timeout")
     assert "wall-time" in row.failure_message
-    assert await ended_codes(engine, run_id) == [("run.failed", "timeout", "worker")]
+    assert await ended_codes(engine, tenant.org, run_id) == [("run.failed", "timeout", "worker")]
 
 
 async def test_a_bad_budget_fails_the_run(engine: AsyncEngine) -> None:
@@ -358,7 +363,9 @@ async def test_a_bad_budget_fails_the_run(engine: AsyncEngine) -> None:
     row = await harness.run(run_id)
     assert (row.status, row.failure_code) == ("failed", "invalid_request")
     assert harness.runtime.requests == []
-    assert await ended_codes(engine, run_id) == [("run.failed", "invalid_request", "worker")]
+    assert await ended_codes(engine, tenant.org, run_id) == [
+        ("run.failed", "invalid_request", "worker")
+    ]
 
 
 async def test_a_secret_on_the_cut_of_a_failure_message_is_redacted(

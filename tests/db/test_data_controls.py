@@ -346,13 +346,14 @@ async def test_a_running_run_blocks_the_delete_and_is_asked_to_stop(
     assert user is not None
 
 
-async def ended_rows(engine: AsyncEngine, run_id: uuid.UUID) -> list[Any]:
+async def ended_rows(engine: AsyncEngine, org_id: uuid.UUID, run_id: uuid.UUID) -> list[Any]:
     """The ``run.failed`` and ``run.cancelled`` audit rows of the run (Section 18.4)."""
     async with engine.connect() as connection:
         return list(
             (
                 await connection.execute(
                     select(AuditEntry.action, AuditEntry.actor_kind, AuditEntry.details).where(
+                        AuditEntry.org_id == org_id,
                         AuditEntry.run_id == run_id,
                         AuditEntry.action.in_(("run.failed", "run.cancelled")),
                     )
@@ -396,11 +397,11 @@ async def test_a_user_delete_cancels_the_waiting_shared_runs_of_the_user(
     assert (cancelled.status, cancelled.triggered_by_user_id) == ("cancelled", None)
     assert (await run_state(engine, fresh.ids["run:a2-shared"])).status == "queued"
     # The durable record of the cancel (Section 18.4): one row, and none for the run of carol.
-    (row,) = await ended_rows(engine, fresh.ids["run:a1-shared"])
+    (row,) = await ended_rows(engine, fresh.ids["org-a"], fresh.ids["run:a1-shared"])
     assert (row.action, row.details["ended_by"]) == ("run.cancelled", "user_deleted")
     assert row.details["failure_code"] == "cancelled"
     assert "was deleted" not in str(row.details), "the failure message stays in the run"
-    assert await ended_rows(engine, fresh.ids["run:a2-shared"]) == []
+    assert await ended_rows(engine, fresh.ids["org-a"], fresh.ids["run:a2-shared"]) == []
 
 
 async def test_a_running_shared_run_of_the_user_blocks_the_delete(

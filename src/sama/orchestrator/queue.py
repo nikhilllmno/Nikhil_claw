@@ -92,7 +92,7 @@ from sama.db.models import (
 from sama.gate.decide import arguments_digest, narrow_toolsets
 from sama.gate.service import APPROVAL_TTL, stored_arguments
 from sama.media.images import NewAttachment
-from sama.observability.activation import audit_runs_ended
+from sama.observability.activation import audit_runs_ended, lock_org_key
 from sama.orchestrator.limits import ModelQuotas, QueueLimits
 from sama.orchestrator.parallel import (
     CATCH_UP_TURNS,
@@ -1238,6 +1238,9 @@ class RunQueue:
         not change.
         """
         async with self._engine.begin() as connection:
+            # The org before the run, as an org delete does: the audit row of the cancel needs
+            # the org key lock (Section 18.4).
+            await lock_org_key(connection, org_id)
             status = (
                 await connection.execute(
                     select(Run.status)

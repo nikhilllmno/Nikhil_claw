@@ -122,13 +122,14 @@ async def test_a_run_of_another_session_counts_for_its_own_session(
     assert (await counters(engine, tenant, "s2"))[:2] == (1, 0)
 
 
-async def ended_rows(engine: AsyncEngine, run_id: uuid.UUID) -> list[Any]:
+async def ended_rows(engine: AsyncEngine, org_id: uuid.UUID, run_id: uuid.UUID) -> list[Any]:
     """The ``run.failed`` and ``run.cancelled`` audit rows of the run (Section 18.4)."""
     async with engine.connect() as connection:
         return list(
             (
                 await connection.execute(
                     select(AuditEntry.action, AuditEntry.actor_kind, AuditEntry.details).where(
+                        AuditEntry.org_id == org_id,
                         AuditEntry.run_id == run_id,
                         AuditEntry.action.in_(("run.failed", "run.cancelled")),
                     )
@@ -165,7 +166,7 @@ async def test_a_queued_review_is_cancelled_when_the_setting_goes_off(
     assert cancelled.failure_code == "cancelled"
     assert "off" in (cancelled.failure_message or "")
     assert cancelled.finished_at is not None
-    (row,) = await ended_rows(engine, cancelled.id)
+    (row,) = await ended_rows(engine, tenant.org, cancelled.id)
     assert (row.action, row.actor_kind) == ("run.cancelled", "system")
     assert (row.details["kind"], row.details["ended_by"]) == ("review", "review_off")
     # The next chat run is not blocked. The counters stay as they were while the setting is off.

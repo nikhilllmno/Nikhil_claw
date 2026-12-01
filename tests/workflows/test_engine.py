@@ -675,13 +675,14 @@ async def _expire_lease(engine: AsyncEngine, step_row_id: uuid.UUID) -> None:
         )
 
 
-async def ended_rows(engine: AsyncEngine, run_id: uuid.UUID) -> list[Any]:
+async def ended_rows(engine: AsyncEngine, org_id: uuid.UUID, run_id: uuid.UUID) -> list[Any]:
     """The ``run.failed`` and ``run.cancelled`` audit rows of the run (Section 18.4)."""
     async with engine.connect() as connection:
         return list(
             (
                 await connection.execute(
                     select(AuditEntry.action, AuditEntry.actor_kind, AuditEntry.details).where(
+                        AuditEntry.org_id == org_id,
                         AuditEntry.run_id == run_id,
                         AuditEntry.action.in_(("run.failed", "run.cancelled")),
                     )
@@ -705,7 +706,7 @@ async def test_a_cancel_ends_the_agent_run_in_the_same_transaction(
         run = (await connection.execute(select(Run).where(Run.id == step.run_id))).one()
     assert run.status == "cancelled"
     assert run.cancel_requested_at is not None
-    (row,) = await ended_rows(engine, step.run_id)
+    (row,) = await ended_rows(engine, tenant.org, step.run_id)
     assert (row.action, row.details["ended_by"]) == ("run.cancelled", "workflow")
 
 

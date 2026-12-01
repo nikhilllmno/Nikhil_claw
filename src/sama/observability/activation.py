@@ -21,7 +21,7 @@ import uuid
 from collections.abc import Sequence
 from typing import Final, Literal, get_args
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import bindparam, func, select, text
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -43,6 +43,10 @@ RunEnd = Literal["worker", "cancel", "reaper", "review_off", "user_deleted", "wo
 """
 RUN_ENDS: Final[tuple[str, ...]] = get_args(RunEnd)
 UNKNOWN: Final = "unknown"
+BACKFILL_LOCK: Final = "sama.backfill_run_audit"
+"""The advisory lock of a backfill batch. Two backfills at the same time (for example, the new
+command name and the old one) take turns, so the ``NOT EXISTS`` check of a batch sees the rows
+of the other batch and no run gets two rows."""
 """The ``failure_code`` of a run with a code outside ``FailureCode``, and the ``ended_by`` of a
 backfilled row."""
 FAILURE_CODES: Final[tuple[str, ...]] = tuple(code.value for code in FailureCode)
@@ -109,6 +113,15 @@ SELECT action, count(*) AS written FROM written GROUP BY action
 )
 
 
+async def lock_org_key(connection: AsyncConnection, org_id: uuid.UUID) -> None:
+    """Takes the ``FOR KEY SHARE`` lock of the org row, which the insert of an audit row takes
+    too (``audit_log.org_id`` is a foreign key). Call it before the lock of a run: an org delete
+    locks the org first and then the runs, so the same order means a wait and not a deadlock."""
+    await connection.execute(
+        text("SELECT 1 FROM orgs WHERE id = :org FOR KEY SHARE"), {"org": org_id}
+    )
+
+
 async def audit_runs_ended(
     connection: AsyncConnection,
     org_id: uuid.UUID,
@@ -141,6 +154,9 @@ async def backfill_run_audit(engine: AsyncEngine, *, batch: int = DEFAULT_BATCH)
     totals = {"run.completed": 0, "run.failed": 0, "run.cancelled": 0}
     while True:
         async with engine.begin() as connection:
+            await connection.execute(
+                select(func.pg_advisory_xact_lock(func.hashtextextended(BACKFILL_LOCK, 0)))
+            )
             rows = (
                 await connection.execute(
                     _BATCH, {"via": VIA, "batch": batch, "codes": list(FAILURE_CODES)}

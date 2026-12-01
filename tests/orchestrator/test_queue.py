@@ -12,7 +12,7 @@ from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from sama.db.models import Approval, AuditEntry, Message, Run, RunEvent, Session, ToolCall
+from sama.db.models import Approval, AuditEntry, Message, Org, Run, RunEvent, Session, ToolCall
 from sama.gate.service import GateService
 from sama.observability.activation import audit_runs_ended
 from sama.orchestrator.directory import PostgresSandboxDirectory
@@ -504,6 +504,27 @@ async def test_cancel_writes_one_run_cancelled_row_for_a_queued_or_paused_run(
         row = ended_of(rows, run_id)
         assert row.action == "run.cancelled"
         assert (row.details["failure_code"], row.details["ended_by"]) == ("cancelled", "cancel")
+
+
+async def test_a_cancel_waits_behind_an_org_delete_and_does_not_deadlock(
+    engine: AsyncEngine, tenant: Tenant
+) -> None:
+    """An org delete locks the org, then the runs. The cancel takes the org key lock before
+    the run lock, so it waits for the delete and holds no run lock that the delete needs."""
+    queue = RunQueue(engine)
+    run_id = await enqueue(queue, tenant, "s1")
+    async with engine.connect() as delete:
+        transaction = await delete.begin()
+        await delete.execute(select(Org.id).where(Org.id == tenant.org).with_for_update())
+        cancel = asyncio.create_task(queue.cancel(org_id=tenant.org, run_id=run_id))
+        await asyncio.sleep(0.3)
+        assert not cancel.done(), "the cancel waits for the org lock"
+        # The cancel holds no run lock: this lock does not wait.
+        await delete.execute(select(Run.id).where(Run.id == run_id).with_for_update(nowait=True))
+        await transaction.rollback()
+    async with asyncio.timeout(10):
+        assert await cancel == "cancelled"
+    assert len(await ended_audit(engine, tenant.org)) == 1
 
 
 async def test_a_cancel_of_a_running_run_writes_the_row_when_the_worker_ends_it(

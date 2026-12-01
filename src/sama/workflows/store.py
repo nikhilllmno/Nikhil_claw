@@ -28,7 +28,7 @@ from sama.db.models import (
     WorkflowVersion,
 )
 from sama.gate.decide import Preapproval
-from sama.observability.activation import audit_runs_ended
+from sama.observability.activation import audit_runs_ended, lock_org_key
 from sama.scheduler.spec import preapprovals
 from sama.tenancy.access import load_grants
 from sama.workflows.spec import definition_hash, find
@@ -273,6 +273,8 @@ async def _cancel_runs(
     if not run_ids:
         return
     scope = (Run.org_id == org_id, Run.id.in_(list(run_ids)))
+    # The org before the runs, as an org delete does: the audit rows need the org key lock.
+    await lock_org_key(connection, org_id)
     # Lock the runs first: without the lock, the queue can requeue a running run between the
     # two updates, and the cancel misses it.
     await connection.execute(select(Run.id).where(*scope).order_by(Run.id).with_for_update())

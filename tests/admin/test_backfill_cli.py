@@ -153,6 +153,24 @@ def test_the_backfill_writes_one_row_per_ended_run_without_message_text(
     assert len(asyncio.run(_rows(queue_database_url, tenant.org))) == len(rows)
 
 
+async def _two_backfills(url: str) -> list[dict[str, int]]:
+    engines = [create_engine(url, poolclass=NullPool) for _ in range(2)]
+    try:
+        return list(await asyncio.gather(*(backfill_run_audit(e, batch=1) for e in engines)))
+    finally:
+        for engine in engines:
+            await engine.dispose()
+
+
+def test_two_backfills_at_the_same_time_write_one_row_per_run(queue_database_url: str) -> None:
+    """The command and its old name can run at the same time. The batches take turns."""
+    tenant, runs = asyncio.run(_old_runs(queue_database_url))
+    asyncio.run(_two_backfills(queue_database_url))
+    rows = asyncio.run(_rows(queue_database_url, tenant.org))
+    ended = [label for label in OLD_RUNS if label != "open"]
+    assert sorted(str(row.run_id) for row in rows) == sorted(str(runs[k]) for k in ended)
+
+
 def test_the_batch_must_be_positive(
     queue_database_url: str,
     monkeypatch: pytest.MonkeyPatch,

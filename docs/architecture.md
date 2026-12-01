@@ -9601,6 +9601,11 @@ run, also when another person cancelled it. The `details` have the flags and ids
 A run ends once: each path writes the row only for the runs that its own update ended. A run
 that the reaper puts back in the queue has no row. A paused run has no row until it ends.
 
+The insert of an audit row takes the key lock of the org row (`audit_log.org_id` is a foreign
+key). An org delete locks the org first and then its runs. So `RunQueue.cancel` and the
+workflow cancel lock the org key before they lock a run: a cancel waits for an org delete and
+does not deadlock with it.
+
 **Backfill.** `python -m sama.admin backfill-run-audit [--batch <n>]`
 (`sama.observability.activation`) writes the row for each ended run (`completed`, `failed`,
 or `cancelled`) that does not have its row, with `via` = `backfill` and `created_at` = the
@@ -9608,8 +9613,9 @@ end of the run. A backfilled `run.failed` or `run.cancelled` row has `ended_by` 
 `backfill-run-completed` is the old name of the same command. It covers the runs from before
 this change and the runs that an old worker ended during the deploy. Run it after the deploy,
 when no worker of the old version is left. Each batch (default 500 rows) is a short
-transaction of its own, so the backfill holds no long lock. A second run adds no copy. The
-migration does not backfill: a long backfill in the migration transaction would hold the lock
+transaction of its own, so the backfill holds no long lock. A second run adds no copy. Each
+batch takes an advisory lock, so two backfills at the same time take turns and add no copy.
+The migration does not backfill: a long backfill in the migration transaction would hold the lock
 of `ADD COLUMN` on `orgs`. The backfill cannot find a run that was deleted before it ran, so
 the data from before the deploy has fewer failed runs than there were.
 
