@@ -6,13 +6,14 @@ from __future__ import annotations
 import asyncio
 import uuid
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from sama.db.models import Message, Run, Session
+from sama.db.models import AuditEntry, Message, Run, Session
 from sama.orchestrator.queue import ClaimedRun, RunQueue
 from sama.review.policy import MAX_COST_USD, MAX_TURNS, MAX_WALL_TIME_S
 from sama.review.trigger import after_completed_run, review_budget
@@ -121,6 +122,21 @@ async def test_a_run_of_another_session_counts_for_its_own_session(
     assert (await counters(engine, tenant, "s2"))[:2] == (1, 0)
 
 
+async def ended_rows(engine: AsyncEngine, run_id: uuid.UUID) -> list[Any]:
+    """The ``run.failed`` and ``run.cancelled`` audit rows of the run (Section 18.4)."""
+    async with engine.connect() as connection:
+        return list(
+            (
+                await connection.execute(
+                    select(AuditEntry.action, AuditEntry.actor_kind, AuditEntry.details).where(
+                        AuditEntry.run_id == run_id,
+                        AuditEntry.action.in_(("run.failed", "run.cancelled")),
+                    )
+                )
+            ).all()
+        )
+
+
 # -- the settings that switch it off ----------------------------------------------------------
 
 
@@ -149,6 +165,9 @@ async def test_a_queued_review_is_cancelled_when_the_setting_goes_off(
     assert cancelled.failure_code == "cancelled"
     assert "off" in (cancelled.failure_message or "")
     assert cancelled.finished_at is not None
+    (row,) = await ended_rows(engine, cancelled.id)
+    assert (row.action, row.actor_kind) == ("run.cancelled", "system")
+    assert (row.details["kind"], row.details["ended_by"]) == ("review", "review_off")
     # The next chat run is not blocked. The counters stay as they were while the setting is off.
     run_id = await queue.enqueue(
         org_id=tenant.org, session_id=tenant.ids["s1"], text="next", user_id=tenant.ids["mia"]

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from sama.db.models import Approval, AuditEntry, Message, Run, RunEvent, Session, ToolCall
 from sama.gate.service import GateService
+from sama.observability.activation import audit_runs_ended
 from sama.orchestrator.directory import PostgresSandboxDirectory
 from sama.orchestrator.queue import (
     EXPIRED_REASON,
@@ -383,6 +384,262 @@ async def test_the_run_completed_row_stays_when_the_session_goes(
     async with engine.connect() as connection:
         assert await connection.scalar(select(Run.id).where(Run.id == run_id)) is None
     assert [r.run_id for r in await _run_audit(engine, tenant.org)] == [run_id]
+
+
+ENDED_ACTIONS = ("run.failed", "run.cancelled")
+
+
+async def ended_audit(engine: AsyncEngine, org_id: uuid.UUID) -> list[Any]:
+    """The ``run.failed`` and ``run.cancelled`` rows of the org, oldest first."""
+    async with engine.connect() as connection:
+        return list(
+            (
+                await connection.execute(
+                    select(AuditEntry)
+                    .where(AuditEntry.org_id == org_id, AuditEntry.action.in_(ENDED_ACTIONS))
+                    .order_by(AuditEntry.id)
+                )
+            ).all()
+        )
+
+
+def ended_of(rows: list[Any], run_id: uuid.UUID) -> Any:
+    """The one ended row of the run. Fails for no row or for two rows."""
+    (row,) = [r for r in rows if r.run_id == run_id]
+    return row
+
+
+async def test_fail_writes_one_run_failed_row_with_flags_and_a_closed_code(
+    engine: AsyncEngine, tenant: Tenant
+) -> None:
+    """The durable record of a failed run (Section 18.4). It has flags, ids, and a closed code:
+    no input, no failure message, no name, and no email."""
+    queue = RunQueue(engine)
+    run_id = await queue.enqueue(
+        org_id=tenant.org,
+        session_id=tenant.ids["s1"],
+        text="a secret prompt",
+        user_id=tenant.ids["mia"],
+        human=True,
+    )
+    run = await claim(queue)
+    assert await queue.fail(
+        run,
+        OWNER,
+        code=FailureCode.MODEL_ERROR,
+        message="the model refused: a private reply for mia@example.test",
+        usage=Usage(),
+    )
+
+    row = ended_of(await ended_audit(engine, tenant.org), run_id)
+    assert (row.action, row.target_type, row.target_id) == ("run.failed", "run", str(run_id))
+    assert (row.actor_kind, row.actor_user_id, row.workspace_id) == (
+        "user",
+        tenant.ids["mia"],
+        tenant.ids["ws"],
+    )
+    assert row.details == {
+        "session_id": str(tenant.ids["s1"]),
+        "kind": "chat",
+        "compact": False,
+        "side": False,
+        "runtime": run.runtime,
+        "human_origin": True,
+        "unattended": False,
+        "failure_code": "model_error",
+        "ended_by": "worker",
+    }
+    assert row.created_at == (await run_row(engine, run_id)).finished_at
+    stored = str(row.details)
+    for private in ("secret prompt", "private reply", "mia@example.test", "refused", "mia"):
+        assert private not in stored
+
+
+async def test_fail_with_cancelled_or_timeout_writes_the_matching_row(
+    engine: AsyncEngine, tenant: Tenant
+) -> None:
+    queue = RunQueue(engine)
+    ends: dict[uuid.UUID, tuple[str, str]] = {}
+    for code, action in (
+        (FailureCode.CANCELLED, "run.cancelled"),
+        (FailureCode.TIMEOUT, "run.failed"),
+        (FailureCode.BUDGET_EXCEEDED, "run.failed"),
+    ):
+        run_id = await enqueue(queue, tenant, "s1")
+        assert await queue.fail(await claim(queue), OWNER, code=code, message="m", usage=Usage())
+        ends[run_id] = (action, code.value)
+    rows = await ended_audit(engine, tenant.org)
+    assert len(rows) == len(ends)
+    for run_id, expected in ends.items():
+        row = ended_of(rows, run_id)
+        assert (row.action, row.details["failure_code"]) == expected
+
+
+async def test_a_fail_without_the_lease_writes_no_row(engine: AsyncEngine, tenant: Tenant) -> None:
+    queue = RunQueue(engine)
+    await enqueue(queue, tenant, "s1")
+    run = await claim(queue)
+    assert not await queue.fail(
+        run, "intruder", code=FailureCode.INTERNAL, message="m", usage=Usage()
+    )
+    assert await queue.fail(run, OWNER, code=FailureCode.INTERNAL, message="m", usage=Usage())
+    assert not await queue.fail(run, OWNER, code=FailureCode.INTERNAL, message="m", usage=Usage())
+    assert len(await ended_audit(engine, tenant.org)) == 1
+
+
+async def test_cancel_writes_one_run_cancelled_row_for_a_queued_or_paused_run(
+    engine: AsyncEngine, tenant: Tenant
+) -> None:
+    queue = RunQueue(engine)
+    paused = await enqueue(queue, tenant, "s1")
+    await pause(queue, await claim(queue))
+    queued = await enqueue(queue, tenant, "s1")
+    for run_id in (queued, paused):
+        assert await queue.cancel(org_id=tenant.org, run_id=run_id) == "cancelled"
+        # A second cancel of an ended run changes nothing and adds no row.
+        assert await queue.cancel(org_id=tenant.org, run_id=run_id) == "cancelled"
+    rows = await ended_audit(engine, tenant.org)
+    assert len(rows) == 2
+    for run_id in (queued, paused):
+        row = ended_of(rows, run_id)
+        assert row.action == "run.cancelled"
+        assert (row.details["failure_code"], row.details["ended_by"]) == ("cancelled", "cancel")
+
+
+async def test_a_cancel_of_a_running_run_writes_the_row_when_the_worker_ends_it(
+    engine: AsyncEngine, tenant: Tenant
+) -> None:
+    queue = RunQueue(engine)
+    run_id = await enqueue(queue, tenant, "s1")
+    run = await claim(queue)
+    assert await queue.cancel(org_id=tenant.org, run_id=run_id) == "running"
+    assert await ended_audit(engine, tenant.org) == [], "the run is still running"
+    assert await queue.heartbeat(run, OWNER) is Lease.CANCEL
+    assert await queue.fail(run, OWNER, code=FailureCode.CANCELLED, message="c", usage=Usage())
+    row = ended_of(await ended_audit(engine, tenant.org), run_id)
+    assert (row.action, row.details["ended_by"]) == ("run.cancelled", "worker")
+
+
+async def test_a_cancel_before_the_pause_writes_one_run_cancelled_row(
+    engine: AsyncEngine, tenant: Tenant
+) -> None:
+    queue = RunQueue(engine)
+    run_id = await enqueue(queue, tenant, "s1")
+    run = await claim(queue)
+    await queue.cancel(org_id=tenant.org, run_id=run_id)
+    status = await queue.pause(
+        run,
+        OWNER,
+        approval_id="call-1",
+        tool_name="Bash",
+        arguments={"command": "rm -rf secret-dir"},
+        reason="",
+        runtime_state=b"s",
+        usage=Usage(),
+    )
+    assert status == "cancelled"
+    row = ended_of(await ended_audit(engine, tenant.org), run_id)
+    assert (row.action, row.details["failure_code"], row.details["ended_by"]) == (
+        "run.cancelled",
+        "cancelled",
+        "worker",
+    )
+    assert "secret-dir" not in str(row.details)
+
+
+async def test_a_pause_writes_no_ended_row(engine: AsyncEngine, tenant: Tenant) -> None:
+    queue = RunQueue(engine)
+    await enqueue(queue, tenant, "s1")
+    await pause(queue, await claim(queue))
+    assert await ended_audit(engine, tenant.org) == []
+
+
+async def test_reap_writes_one_row_for_each_run_that_it_ends(
+    engine: AsyncEngine, tenant: Tenant
+) -> None:
+    """A lease-expired run that cannot start again (``failed``), a lease-expired run with a
+    cancel request (``cancelled``), and a run that goes back to the queue (no row)."""
+    queue = RunQueue(engine)
+    crashed = await enqueue(queue, tenant, "s1")
+    run = await claim(queue)
+    assert await queue.dispatch(run, OWNER)
+    stopped = await enqueue(queue, tenant, "s2")
+    await claim(queue)
+    await queue.cancel(org_id=tenant.org, run_id=stopped)
+    retried = await enqueue(queue, tenant, "s3")
+    await claim(queue)
+    for run_id in (crashed, stopped, retried):
+        await expire_lease(engine, run_id)
+    requeued, ended = await queue.reap()
+    assert requeued == [RunRef(tenant.org, retried)]
+    assert set(ended) == {RunRef(tenant.org, crashed), RunRef(tenant.org, stopped)}
+    assert await queue.reap() == ([], [])
+
+    rows = await ended_audit(engine, tenant.org)
+    assert len(rows) == 2
+    failed = ended_of(rows, crashed)
+    assert (failed.action, failed.details["failure_code"], failed.details["ended_by"]) == (
+        "run.failed",
+        "internal",
+        "reaper",
+    )
+    assert "tool can have run" not in str(failed.details), "the message stays in the run"
+    cancelled = ended_of(rows, stopped)
+    assert (cancelled.action, cancelled.details["ended_by"]) == ("run.cancelled", "reaper")
+
+
+async def test_a_reap_after_max_attempts_writes_one_run_failed_row(
+    engine: AsyncEngine, tenant: Tenant
+) -> None:
+    queue = RunQueue(engine, max_attempts=2)
+    run_id = await enqueue(queue, tenant, "s1")
+    for _ in range(2):
+        await claim(queue)
+        await expire_lease(engine, run_id)
+        await queue.reap()
+    row = ended_of(await ended_audit(engine, tenant.org), run_id)
+    assert (row.action, row.details["ended_by"]) == ("run.failed", "reaper")
+
+
+async def test_an_unknown_failure_code_is_stored_as_unknown(
+    engine: AsyncEngine, tenant: Tenant
+) -> None:
+    """The runs table has no check on ``failure_code``: free text never reaches the audit log."""
+    run_id = await enqueue(RunQueue(engine), tenant, "s1")
+    async with engine.begin() as connection:
+        await connection.execute(
+            update(Run)
+            .where(Run.id == run_id)
+            .values(
+                status="failed",
+                failure_code="Traceback: mia@example.test",
+                finished_at=text("now()"),
+            )
+        )
+        await audit_runs_ended(connection, tenant.org, [run_id], ended_by="worker")
+        with pytest.raises(ValueError, match="ended_by"):
+            await audit_runs_ended(connection, tenant.org, [run_id], ended_by="other")  # type: ignore[arg-type]
+    row = ended_of(await ended_audit(engine, tenant.org), run_id)
+    assert row.details["failure_code"] == "unknown"
+    assert "example.test" not in str(row.details)
+
+
+async def test_the_ended_row_stays_when_the_session_goes(
+    engine: AsyncEngine, tenant: Tenant
+) -> None:
+    """The reason for the row: a failed first run must not go with its session."""
+    queue = RunQueue(engine)
+    run_id = await enqueue(queue, tenant, "s3")
+    assert await queue.fail(
+        await claim(queue), OWNER, code=FailureCode.MODEL_ERROR, message="m", usage=Usage()
+    )
+    async with engine.begin() as connection:
+        await connection.execute(
+            delete(Session).where(Session.org_id == tenant.org, Session.id == tenant.ids["s3"])
+        )
+    async with engine.connect() as connection:
+        assert await connection.scalar(select(Run.id).where(Run.id == run_id)) is None
+    assert [r.run_id for r in await ended_audit(engine, tenant.org)] == [run_id]
 
 
 async def test_only_the_lease_owner_ends_a_run(engine: AsyncEngine, tenant: Tenant) -> None:
