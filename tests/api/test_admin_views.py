@@ -234,6 +234,44 @@ async def test_the_audit_log_pages_and_filters(
     assert top.status_code == 200
 
 
+async def test_the_run_rows_are_only_in_the_runs_filter(
+    client: httpx.AsyncClient, engine: AsyncEngine, tenant: Tenant
+) -> None:
+    """Section 18.4: one audit row for each run. The backfill gives the past runs new ids, so
+    they sort above the admin events. Without a filter, the admin events stay visible."""
+    headers = await admin(engine, tenant, role="owner")
+    await add_audit(engine, tenant, "member.role_changed")
+    for _ in range(3):
+        await add_audit(engine, tenant, "run.completed", kind="chat")
+    await add_audit(engine, tenant, "runtime.changed")
+
+    every = (await client.get(f"/orgs/{tenant.org}/audit?limit=2", headers=headers)).json()
+    assert [e["action"] for e in every["entries"]] == ["runtime.changed", "member.role_changed"]
+    assert every["next_before"] is None
+    # A filter of only spaces is no filter.
+    blank = (await client.get(f"/orgs/{tenant.org}/audit?action=%20", headers=headers)).json()
+    assert [e["action"] for e in blank["entries"]] == ["runtime.changed", "member.role_changed"]
+    # The rows of the runs also stay out of the filter by actor.
+    mine = (
+        await client.get(
+            f"/orgs/{tenant.org}/audit?actor_user_id={tenant.ids['mia']}", headers=headers
+        )
+    ).json()
+    assert "run.completed" not in [e["action"] for e in mine["entries"]]
+
+    runs = (
+        await client.get(f"/orgs/{tenant.org}/audit?action=run.&limit=2", headers=headers)
+    ).json()
+    assert [e["action"] for e in runs["entries"]] == ["run.completed", "run.completed"]
+    more = (
+        await client.get(
+            f"/orgs/{tenant.org}/audit?action=run.&before={runs['next_before']}", headers=headers
+        )
+    ).json()
+    assert [e["action"] for e in more["entries"]] == ["run.completed"]
+    assert more["next_before"] is None
+
+
 # -- curator reports -------------------------------------------------------------------------
 
 

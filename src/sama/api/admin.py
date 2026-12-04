@@ -40,6 +40,10 @@ DEFAULT_AUDIT_LIMIT: Final = 50
 MAX_AUDIT_FILTER_CHARS: Final = 64
 MAX_AUDIT_ID: Final = 2**63 - 1
 """The largest ``audit_log.id`` (``bigint``). A larger cursor is not valid (``422``)."""
+
+RUN_AUDIT_PREFIX: Final = "run."
+"""The action prefix of the audit rows of runs (``run.completed``, Section 18.4). The audit log
+leaves these rows out unless the filter asks for them. The prefix has no LIKE wildcard."""
 MAX_CURATOR_REPORTS: Final = 50
 DEFAULT_CURATOR_REPORTS: Final = 10
 MAX_REPORT_CHARS: Final = 50_000
@@ -303,7 +307,9 @@ class OrgViews:
         actor_user_id: uuid.UUID | None = None,
     ) -> AuditPage:
         """The audit rows of the org, newest first. ``action`` keeps the rows whose action
-        starts with the text (for example ``member.``)."""
+        starts with the text (for example ``member.``). Without ``action``, the rows of the runs
+        (``run.``, Section 18.4) are left out: there is one for each run, and they would hide
+        the admin events. ``action=run.`` shows them."""
         query = (
             select(
                 AuditEntry.id,
@@ -332,6 +338,8 @@ class OrgViews:
             # A prefix match with the wildcards of LIKE escaped.
             escaped = action.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             query = query.where(AuditEntry.action.like(f"{escaped}%", escape="\\"))
+        else:
+            query = query.where(AuditEntry.action.not_like(f"{RUN_AUDIT_PREFIX}%"))
         if actor_user_id is not None:
             query = query.where(AuditEntry.actor_user_id == actor_user_id)
         async with self._engine.connect() as connection:

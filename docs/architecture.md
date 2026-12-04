@@ -9143,7 +9143,7 @@ link to that deployment (Section 17.3).
 | Route | Who | Result |
 |---|---|---|
 | `GET /orgs/{org_id}/usage?days=` | An org owner or admin | The model cost and tokens of the last `days` UTC days (1 to 90, default 30): totals, each day, and the 50 largest rows by person, agent, model, and key source |
-| `GET /orgs/{org_id}/audit?limit=&before=&action=&actor_user_id=` | An org owner or admin | The audit rows of the org, newest first (`limit` 1 to 200, default 50), with the actor name. `before` is the id cursor. `action` is a prefix (at most 64 characters; `%` and `_` are not wildcards). `next_before` is null on the last page |
+| `GET /orgs/{org_id}/audit?limit=&before=&action=&actor_user_id=` | An org owner or admin | The audit rows of the org, newest first (`limit` 1 to 200, default 50), with the actor name. `before` is the id cursor. `action` is a prefix (at most 64 characters; `%` and `_` are not wildcards). Without `action`, the rows of the runs (`run.`, Section 18.4) are left out; `action=run.` shows them. `next_before` is null on the last page |
 | `GET /orgs/{org_id}/curator-reports?limit=` | An org owner or admin | The curator jobs of the org (Section 9.7) and the newest ended fires (`limit` 1 to 50, default 10) with their reports |
 
 - A member who is not an admin gets `403`. A person who is not a member gets `404`. An org in
@@ -9583,6 +9583,11 @@ after the deploy, when no worker of the old version is left. Each batch (default
 short transaction of its own, so the backfill holds no long lock. A second run adds no copy.
 The migration does not backfill: a long backfill in the migration transaction would hold the
 lock of `ADD COLUMN` on `orgs`.
+
+**Admin > Audit log.** The org admin sees the `run.` rows in the audit log, but only with the
+filter "Runs" (`action=run.`). Without a filter (the web app calls it "All events except runs"),
+`GET /orgs/{org_id}/audit` leaves them out. Each run has a row, and the backfill gives the past
+runs new ids, so in id order they would hide the admin events.
 
 **Internal orgs.** `orgs.is_internal` marks an org of the operator team or of test traffic.
 The metrics leave these orgs out. `bootstrap` (Section 19.4) makes an internal org, and
