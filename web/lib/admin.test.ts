@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DataSettings, ProfileChange } from "./api";
 import {
+  AUDIT_FILTERS,
   auditActor,
   auditDetails,
   auditLabel,
@@ -45,6 +46,16 @@ describe("audit", () => {
   it("labels known and unknown actions", () => {
     expect(auditLabel("member.role_changed")).toBe("Changed a role");
     expect(auditLabel("billing.plan_changed")).toBe("Billing plan changed");
+    expect(auditLabel("run.completed")).toBe("Run completed");
+    expect(auditLabel("org.internal_changed")).toBe("Changed if the org is internal");
+  });
+
+  it("keeps the runs out of the default filter and gives them a filter", () => {
+    const empty = AUDIT_FILTERS.find((f) => f.value === "");
+    expect(empty?.label).toBe("All events except runs");
+    expect(AUDIT_FILTERS.find((f) => f.value === "run.")?.label).toBe("Runs");
+    // Each filter is a unique prefix.
+    expect(new Set(AUDIT_FILTERS.map((f) => f.value)).size).toBe(AUDIT_FILTERS.length);
   });
 
   it("names the actor", () => {
