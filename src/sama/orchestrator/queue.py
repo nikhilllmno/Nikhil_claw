@@ -92,6 +92,7 @@ from sama.db.models import (
 from sama.gate.decide import arguments_digest, narrow_toolsets
 from sama.gate.service import APPROVAL_TTL, stored_arguments
 from sama.media.images import NewAttachment
+from sama.observability.activation import audit_runs_ended, lock_org_key
 from sama.orchestrator.limits import ModelQuotas, QueueLimits
 from sama.orchestrator.parallel import (
     CATCH_UP_TURNS,
@@ -1237,6 +1238,9 @@ class RunQueue:
         not change.
         """
         async with self._engine.begin() as connection:
+            # The org before the run, as an org delete does: the audit row of the cancel needs
+            # the org key lock (Section 18.4).
+            await lock_org_key(connection, org_id)
             status = (
                 await connection.execute(
                     select(Run.status)
@@ -1252,6 +1256,8 @@ class RunQueue:
                     .where(Run.id == run_id)
                     .values(**_CANCELLED, cancel_requested_at=func.now(), finished_at=func.now())
                 )
+                # In the same transaction, so a cancelled run always has its audit row, once.
+                await audit_runs_ended(connection, org_id, [run_id], ended_by="cancel")
                 return "cancelled"
             if status == "running":
                 await connection.execute(
@@ -1699,6 +1705,9 @@ class RunQueue:
                             update(Run)
                             .where(Run.id == row.id)
                             .values(**_REVIEW_OFF, finished_at=func.now())
+                        )
+                        await audit_runs_ended(
+                            connection, row.org_id, [row.id], ended_by="review_off"
                         )
                         continue
                     await connection.execute(_lock("sama.queue.running", row.org_id))
@@ -2299,9 +2308,12 @@ class RunQueue:
 
         ``runtime_state`` is the state that the next run of the session starts from (see
         ``RunFailed.runtime_state``). The runtime sets it only to keep a count that the failure
-        would lose, so the next run never resumes the failed conversation."""
+        would lose, so the next run never resumes the failed conversation.
+
+        The end writes the audit row ``run.failed`` or ``run.cancelled`` in the same
+        transaction (Section 18.4)."""
         async with self._engine.begin() as connection:
-            return await self._end(
+            ended = await self._end(
                 connection,
                 run,
                 owner,
@@ -2314,6 +2326,10 @@ class RunQueue:
                 # watermark of that conversation (M7.1): the catch-up of the run is not in it.
                 context_seq=Run.state_seq,
             )
+            if ended:
+                # In the same transaction, so an ended run always has its audit row, once.
+                await audit_runs_ended(connection, run.org_id, [run.run_id], ended_by="worker")
+            return ended
 
     async def pause(
         self,
@@ -2346,7 +2362,7 @@ class RunQueue:
                 return None
             if cancel:
                 # The cancel came after the last heartbeat. The run must not wait to resume.
-                await self._end(
+                if await self._end(
                     connection,
                     run,
                     owner,
@@ -2354,7 +2370,8 @@ class RunQueue:
                     usage=usage,
                     failure_code="cancelled",
                     failure_message="cancelled",
-                )
+                ):
+                    await audit_runs_ended(connection, run.org_id, [run.run_id], ended_by="worker")
                 return "cancelled"
             await self._end(
                 connection,
@@ -2492,4 +2509,7 @@ class RunQueue:
                     .where(Run.id == row.id)
                     .values(lease_owner=None, lease_expires_at=None, **values)
                 )
+                if values["status"] != "queued":
+                    # A lease-expired run that ends: the row lock of the select makes it once.
+                    await audit_runs_ended(connection, row.org_id, [row.id], ended_by="reaper")
         return requeued, ended

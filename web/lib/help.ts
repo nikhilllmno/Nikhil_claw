@@ -285,7 +285,7 @@ export const HELP_TOPICS: HelpTopic[] = [
         heading: "Audit log",
         paragraphs: [
           "The audit log records the important changes in your org: members, invites, agents, keys, chat apps, data controls, and skills. Nobody can change or delete an entry.",
-          "The audit log also records each completed run of an agent. A run entry has only ids and flags, never the message or the reply. To keep the other events easy to see, \"All events except runs\" does not show the runs. To see them, choose \"Runs\" in the Show menu.",
+          "The audit log also records the end of each run of an agent: completed, failed, or cancelled. A run entry has only ids, flags, and the reason of a failure, never the message or the reply. To keep the other events easy to see, \"All events except runs\" does not show the runs. To see them, choose \"Runs\" in the Show menu.",
         ],
       },
       {

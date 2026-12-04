@@ -47,6 +47,8 @@ describe("audit", () => {
     expect(auditLabel("member.role_changed")).toBe("Changed a role");
     expect(auditLabel("billing.plan_changed")).toBe("Billing plan changed");
     expect(auditLabel("run.completed")).toBe("Run completed");
+    expect(auditLabel("run.failed")).toBe("Run failed");
+    expect(auditLabel("run.cancelled")).toBe("Run cancelled");
     expect(auditLabel("org.internal_changed")).toBe("Changed if the org is internal");
   });
 

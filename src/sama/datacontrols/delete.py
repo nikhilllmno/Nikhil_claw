@@ -69,6 +69,7 @@ from sama.db.models import (
     VaultSecret,
     WorkflowInstance,
 )
+from sama.observability.activation import audit_runs_ended
 from sama.observability.langfuse import MAX_DELETE_IDS
 from sama.vault.store import (
     browser_login_secret,
@@ -424,6 +425,8 @@ async def end_user_runs(
             .where(Run.org_id == org_id, Run.id.in_(waiting))
             .values(**_CANCELLED, cancel_requested_at=text("now()"), finished_at=text("now()"))
         )
+        # The durable record of each cancelled run (Section 18.4), in the same transaction.
+        await audit_runs_ended(connection, org_id, waiting, ended_by="user_deleted")
     return []
 
 

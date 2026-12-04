@@ -13,9 +13,10 @@
 - ``python -m sama.admin internal show|set --org <id> [--on|--off]``: the flag
   ``orgs.is_internal`` (Section 18.4). The product metrics leave out an internal org (the
   operator team or test traffic). ``set`` writes the audit entry ``org.internal_changed``.
-- ``python -m sama.admin backfill-run-completed [--batch <n>]``: the audit row
-  ``run.completed`` for each completed run without it (Section 18.4). Run it after a deploy of
-  migration ``0053``, when no old worker is left. A second run adds no copy.
+- ``python -m sama.admin backfill-run-audit [--batch <n>]``: the audit row ``run.completed``,
+  ``run.failed``, or ``run.cancelled`` for each ended run without it (Section 18.4). Run it
+  after a deploy of migration ``0053``, when no old worker is left. A second run adds no copy.
+  ``backfill-run-completed`` is the old name of the same command.
 - ``python -m sama.admin github-app manifest [--public-url <url>] [--org <github org>]
   [--out <file>]`` and ``github-app convert <code> [--out-dir <dir>] [--fly-app <app>]``: the
   manifest flow of the sama GitHub App (Section 15.1). They need no database.
@@ -43,13 +44,17 @@ from sama.admin import github_app
 from sama.admin.bootstrap import DEFAULT_MODEL, BootstrapError, Bootstrapped, Owner, bootstrap
 from sama.db.engine import create_engine
 from sama.github.client import GitHubError
-from sama.observability.activation import DEFAULT_BATCH, backfill_run_completed
+from sama.observability.activation import DEFAULT_BATCH, backfill_run_audit
 from sama.orgs.internal import UnknownOrgError, org_is_internal, set_org_internal
 from sama.subagents import SubagentError, parse_subagents, profile_subagents, set_profile_subagents
 from sama.tenancy.regions import RegionError, org_region, regions_from_env, set_org_region
 from sama.vault.crypto import VaultKey
 from sama.vault.standalone import VaultUnreadableError, know_the_secrets
 from sama.vault.store import SecretName, Vault
+
+BACKFILL = "backfill-run-audit"
+BACKFILL_ALIAS = "backfill-run-completed"
+"""The name of the backfill before it wrote ``run.failed`` and ``run.cancelled`` too."""
 
 
 def _database_url() -> str:
@@ -143,7 +148,8 @@ async def _internal(args: argparse.Namespace) -> dict[str, Any]:
 async def _backfill(args: argparse.Namespace) -> dict[str, Any]:
     engine = create_engine(_database_url())
     try:
-        return {"written": await backfill_run_completed(engine, batch=args.batch)}
+        written = await backfill_run_audit(engine, batch=args.batch)
+        return {"written": sum(written.values())} | written
     finally:
         await engine.dispose()
 
@@ -243,8 +249,10 @@ def main(argv: list[str] | None = None) -> int:
     flag.add_argument("--on", dest="internal", action="store_const", const=True)
     flag.add_argument("--off", dest="internal", action="store_const", const=False)
     backfill = commands.add_parser(
-        "backfill-run-completed",
-        help="Write the audit row run.completed for each completed run without it.",
+        BACKFILL,
+        aliases=[BACKFILL_ALIAS],
+        help="Write the audit row run.completed, run.failed, or run.cancelled for each ended run"
+        " without it.",
     )
     backfill.add_argument("--batch", type=int, default=DEFAULT_BATCH, help="Rows per transaction.")
     app = commands.add_parser(
@@ -272,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {error}", file=sys.stderr)
             return 1
         return 0
-    if args.command == "backfill-run-completed":
+    if args.command in (BACKFILL, BACKFILL_ALIAS):
         if args.batch < 1:
             parser.error("--batch must be 1 or more")
         print(json.dumps(asyncio.run(_backfill(args))))

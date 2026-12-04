@@ -8848,6 +8848,9 @@ log of the org, so the control plane logs it instead.
 - A user delete also ends the open runs that the user started in shared sessions. A queued or
   paused run is cancelled. A running run blocks the delete, as above. A run with no user has
   no user limits (the live authority, Section 16.6), so a run of a deleted user must not go on.
+  In the same transaction, each cancelled run gets the audit row `run.cancelled` with
+  `ended_by` = `user_deleted` (Section 18.4). These rows stay after the delete, like the
+  `user.deleted` row.
 - An org delete removes the org row, and every table cascades. It sets `sama.audit_purge`, so
   the audit log of the org goes too (Section 17.1). The vault rows cascade too, so the org
   keys go in the same transaction. A vault cache in another process can keep a key for its
@@ -9455,7 +9458,8 @@ once" (key 1), "Allow for this session" (key 2, scope `session` of Section 16.1)
   rejects calls over the limit, and the run ends with `RunFailed(budget_exceeded)`
   (Section 16.6).
 - **Audit log**: append-only rows for tool calls with side effects, approvals, configuration
-  changes, logins, admin actions, and completed runs (`run.completed`, Section 18.4).
+  changes, logins, admin actions, and ended runs (`run.completed`, `run.failed`,
+  `run.cancelled`, Section 18.4).
 - **Health**: structured logs, metrics (queue depth, run latency, sandbox start time, error
   rate), and alerts to a Slack channel.
 
@@ -9567,6 +9571,7 @@ the delete takes its runs, run events, approvals, and tool calls. The audit log 
 | Channel or connection | audit `connection.connected`, `integration.created`; `channel_identities` |
 | First session | audit `session.created` (gateway sessions) |
 | First completed run | audit `run.completed` (this section) |
+| First run failed or cancelled | audit `run.failed`, `run.cancelled` (this section) |
 | Approval handled | audit `approval.approved`, `approval.rejected`, `approval.expired` |
 | Paid | audit `billing.checkout_started`, `org.plan_changed`; `org_billing` |
 
@@ -9575,22 +9580,56 @@ run as `completed`, so each completed run has one row. The columns: `actor_kind`
 a user started the run, else `system`), `actor_user_id`, `workspace_id`, `run_id`,
 `target_type` = `run`, and `target_id`. The `details` have only flags and ids: `session_id`,
 `kind` (`chat` or `review`), `compact`, `side`, `runtime`, `human_origin`, and `unattended`.
-They never have the message, the reply, a name, an email, or a phone number. A failed or
-cancelled run has no row.
+They never have the message, the reply, a name, an email, or a phone number.
 
-**Backfill.** `python -m sama.admin backfill-run-completed [--batch <n>]`
-(`sama.observability.activation`) writes the row for each completed run that does not have
-one, with `via` = `backfill` and `created_at` = the end of the run. It covers the runs from
-before migration `0053` and the runs that an old worker completed during the deploy. Run it
-after the deploy, when no worker of the old version is left. Each batch (default 500 rows) is a
-short transaction of its own, so the backfill holds no long lock. A second run adds no copy.
-The migration does not backfill: a long backfill in the migration transaction would hold the
-lock of `ADD COLUMN` on `orgs`.
+**`run.failed` and `run.cancelled`.** Each code path that ends a run without a completion
+writes one of these rows in the transaction that ends the run
+(`sama.observability.activation.audit_runs_ended`). The action is `run.` + the status of the
+run. The columns are the same as for `run.completed`: the actor is the user who started the
+run, also when another person cancelled it. The `details` have the flags and ids of
+`run.completed`, and two closed codes:
+
+- `failure_code`: the `FailureCode` of the run (`invalid_request`, `model_error`,
+  `tool_error`, `sandbox_error`, `budget_exceeded`, `timeout`, `cancelled`, `internal`). A
+  value outside this set is stored as `unknown`. The row never has `failure_message`, the
+  exception text, the input, or the model output.
+- `ended_by`: the code path that ended the run.
+
+| `ended_by` | Code path | Status |
+|---|---|---|
+| `worker` | `RunQueue.fail`: a `RunFailed` result, a timeout, a budget, a lost runtime, or a cancel at a heartbeat. `RunQueue.pause` with a cancel request. | `failed` or `cancelled` |
+| `cancel` | `RunQueue.cancel` of a queued or paused run (web app, API, `/stop`, jobs, tasks, delegation) | `cancelled` |
+| `reaper` | `RunQueue.reap`: the lease expired and the run cannot start again (`failure_code` = `internal`), or the run had a cancel request | `failed` or `cancelled` |
+| `review_off` | `RunQueue.claim`: a person turned the background review off after it was queued | `cancelled` |
+| `user_deleted` | `end_user_runs`: the delete of a user cancels the queued and paused runs of the user | `cancelled` |
+| `workflow` | The close of a workflow instance cancels the run of an agent step | `cancelled` |
+
+A run ends once: each path writes the row only for the runs that its own update ended. A run
+that the reaper puts back in the queue has no row. A paused run has no row until it ends.
+
+The insert of an audit row takes the key lock of the org row (`audit_log.org_id` is a foreign
+key). An org delete locks the org first and then its runs. So `RunQueue.cancel` and the
+workflow cancel lock the org key before they lock a run: a cancel waits for an org delete and
+does not deadlock with it.
+
+**Backfill.** `python -m sama.admin backfill-run-audit [--batch <n>]`
+(`sama.observability.activation`) writes the row for each ended run (`completed`, `failed`,
+or `cancelled`) that does not have its row, with `via` = `backfill` and `created_at` = the
+end of the run. A backfilled `run.failed` or `run.cancelled` row has `ended_by` = `unknown`.
+`backfill-run-completed` is the old name of the same command. It covers the runs from before
+this change and the runs that an old worker ended during the deploy. Run it after the deploy,
+when no worker of the old version is left. Each batch (default 500 rows) is a short
+transaction of its own, so the backfill holds no long lock. A second run adds no copy. Each
+batch takes an advisory lock, so two backfills at the same time take turns and add no copy.
+The migration does not backfill: a long backfill in the migration transaction would hold the lock
+of `ADD COLUMN` on `orgs`. The backfill cannot find a run that was deleted before it ran, so
+the data from before the deploy has fewer failed runs than there were.
 
 **Admin > Audit log.** The org admin sees the `run.` rows in the audit log, but only with the
 filter "Runs" (`action=run.`). Without a filter (the web app calls it "All events except runs"),
-`GET /orgs/{org_id}/audit` leaves them out. Each run has a row, and the backfill gives the past
-runs new ids, so in id order they would hide the admin events.
+`GET /orgs/{org_id}/audit` leaves them out. Each ended run has a row (`run.completed`,
+`run.failed`, or `run.cancelled`), and the backfill gives the past runs new ids, so in id order
+they would hide the admin events.
 
 **Internal orgs.** `orgs.is_internal` marks an org of the operator team or of test traffic.
 The metrics leave these orgs out. `bootstrap` (Section 19.4) makes an internal org, and
@@ -9671,6 +9710,83 @@ SELECT count(*) AS activated_orgs,
              AND q.created_at < f.first_at + interval '7 days'
        )) AS returned_orgs
 FROM firsts f;
+```
+
+**7-day first-run failure rate.** This rate shows if the first run of a new org fails. A
+failed first run blocks activation.
+
+- Cohort: the orgs with `is_internal = false` that were created in the report period, and
+  whose first 7 days ended (`created_at <= now() - 7 days`).
+- Ended qualifying run: a `run.completed`, `run.failed`, or `run.cancelled` row with the
+  filters of the activation rate (`kind` = `chat`, `compact` = false, `unattended` = false,
+  `human_origin` = true), in `[created_at, created_at + 7 days)` of the org.
+- First qualifying run: the ended qualifying run of the org with the earliest `created_at` (the
+  end of the run). The row `id` breaks a tie.
+- Numerator: the cohort orgs whose first qualifying run is `run.failed` or `run.cancelled`.
+- Denominator: the cohort orgs with an ended qualifying run in their first 7 days.
+
+A cancel by the person counts as a failure. Use `failure_code` to split a stop by the person
+(`cancelled`) from an error.
+
+```sql
+WITH cohort AS (
+    SELECT id, created_at FROM orgs
+    WHERE NOT is_internal
+      AND created_at >= :period_start AND created_at < :period_end
+      AND created_at <= now() - interval '7 days'
+), ended AS (
+    SELECT a.org_id, a.action, a.details->>'failure_code' AS failure_code,
+           row_number() OVER (PARTITION BY a.org_id ORDER BY a.created_at, a.id) AS n
+    FROM audit_log a JOIN cohort c ON c.id = a.org_id
+    WHERE a.action IN ('run.completed', 'run.failed', 'run.cancelled')
+      AND a.details->>'kind' = 'chat'
+      AND NOT (a.details->>'compact')::boolean
+      AND NOT (a.details->>'unattended')::boolean
+      AND (a.details->>'human_origin')::boolean
+      AND a.created_at >= c.created_at AND a.created_at < c.created_at + interval '7 days'
+), firsts AS (
+    SELECT org_id, action, failure_code FROM ended WHERE n = 1
+)
+SELECT count(*) AS orgs_with_a_run,
+       count(*) FILTER (WHERE action <> 'run.completed') AS first_run_failed_orgs,
+       count(*) FILTER (WHERE action = 'run.cancelled') AS first_run_cancelled_orgs,
+       round(100.0 * count(*) FILTER (WHERE action <> 'run.completed')
+             / nullif(count(*), 0), 1) AS first_run_failure_rate_pct
+FROM firsts;
+```
+
+To see the causes, replace the last `SELECT` with
+`SELECT action, failure_code, count(*) FROM firsts WHERE action <> 'run.completed' GROUP BY 1, 2`.
+
+**Per-org run failure rate.** This rate shows the orgs where many runs fail.
+
+- Population: the orgs with `is_internal = false`.
+- Runs: the ended runs with `kind` = `chat`, `compact` = false, and `unattended` = false that
+  ended in the report period. This operational rate also counts the runs of an org API key
+  (no `human_origin` filter), because their failures matter to the org too.
+- Numerator, per org: the `run.failed` and `run.cancelled` rows.
+- Denominator, per org: all ended qualifying runs.
+- An org with fewer than `:min_runs` ended runs (5 is a good start) has no rate: the sample is
+  too small. This rate names orgs, so keep it out of company-wide reports. A company report
+  gives only the pooled rate (the sum of the numerators over the sum of the denominators).
+
+```sql
+SELECT a.org_id,
+       count(*) AS ended_runs,
+       count(*) FILTER (WHERE a.action = 'run.failed') AS failed_runs,
+       count(*) FILTER (WHERE a.action = 'run.cancelled') AS cancelled_runs,
+       round(100.0 * count(*) FILTER (WHERE a.action <> 'run.completed') / count(*), 1)
+           AS run_failure_rate_pct
+FROM audit_log a JOIN orgs o ON o.id = a.org_id
+WHERE NOT o.is_internal
+  AND a.action IN ('run.completed', 'run.failed', 'run.cancelled')
+  AND a.details->>'kind' = 'chat'
+  AND NOT (a.details->>'compact')::boolean
+  AND NOT (a.details->>'unattended')::boolean
+  AND a.created_at >= :period_start AND a.created_at < :period_end
+GROUP BY a.org_id
+HAVING count(*) >= :min_runs
+ORDER BY run_failure_rate_pct DESC, ended_runs DESC;
 ```
 
 ---
