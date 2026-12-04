@@ -9605,11 +9605,13 @@ sign-up orgs are not internal. An operator changes the flag with
 
 - Cohort: the orgs with `is_internal = false` that were created in the report period, and
   whose first 7 days ended (`created_at <= now() - 7 days`).
-- Qualifying run: a `run.completed` row with `kind` = `chat`, `compact` = false, and
-  `unattended` = false. A person, or a client of the person with an org API key, asked for the
-  run. A job, a trigger, a workflow, a delegated run, and a background review do not count.
-  `human_origin` = true is a narrower cut (web app and chat channels only). It is reliable
-  only for runs from 2026-11-23.
+- Qualifying run: a `run.completed` row with `kind` = `chat`, `compact` = false,
+  `unattended` = false, and `human_origin` = true. A person started the run in the web app or
+  a chat channel (Telegram, Slack, WhatsApp, or email). A run of an org API key, a job, a
+  trigger, a workflow, a delegated run, and a background review do not count (decision of
+  2026-12-04, a default that the owner did not confirm yet).
+- `runs.human_origin` exists since migration `0049` (2026-11-23). An older run has false, also
+  a run from the web app, so use report periods that start on 2026-11-23 or later.
 - Numerator: the cohort orgs with a qualifying run in `[created_at, created_at + 7 days)`.
 - Denominator: the cohort orgs.
 
@@ -9626,6 +9628,7 @@ WITH cohort AS (
       AND a.details->>'kind' = 'chat'
       AND NOT (a.details->>'compact')::boolean
       AND NOT (a.details->>'unattended')::boolean
+      AND (a.details->>'human_origin')::boolean
       AND a.created_at >= c.created_at AND a.created_at < c.created_at + interval '7 days'
 )
 SELECT count(*) AS cohort_orgs,
@@ -9651,6 +9654,7 @@ WITH cohort AS (
       AND a.details->>'kind' = 'chat'
       AND NOT (a.details->>'compact')::boolean
       AND NOT (a.details->>'unattended')::boolean
+      AND (a.details->>'human_origin')::boolean
       AND a.created_at >= c.created_at
 ), firsts AS (
     SELECT q.org_id, min(q.created_at) AS first_at
