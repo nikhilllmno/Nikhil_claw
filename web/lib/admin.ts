@@ -38,9 +38,13 @@ export function shortDay(day: string): string {
   return date.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 }
 
-/** The filters of the audit log: a prefix of the action, and its label. */
+/**
+ * The filters of the audit log: a prefix of the action, and its label. The empty filter leaves out
+ * the entries of the runs (`run.`): the server writes one for each run, and they would hide the
+ * other events (docs/architecture.md, Section 18.4). The "Runs" filter shows them.
+ */
 export const AUDIT_FILTERS = [
-  { value: "", label: "All events" },
+  { value: "", label: "All events except runs" },
   { value: "member.", label: "Members" },
   { value: "invite.", label: "Invites" },
   { value: "profile.", label: "Agents" },
@@ -51,11 +55,13 @@ export const AUDIT_FILTERS = [
   { value: "job.", label: "Jobs" },
   { value: "session.", label: "Sessions" },
   { value: "org.", label: "Org" },
+  { value: "run.", label: "Runs" },
 ] as const;
 
 const AUDIT_LABELS: Record<string, string> = {
   "org.created": "Created the org",
   "org.region_changed": "Changed the region",
+  "org.internal_changed": "Changed if the org is internal",
   "invite.created": "Sent an invite",
   "invite.revoked": "Revoked an invite",
   "invite.accepted": "Accepted an invite",
@@ -80,6 +86,7 @@ const AUDIT_LABELS: Record<string, string> = {
   "skill.unpin": "Unpinned a skill",
   "skill.restore": "Restored a skill",
   "job.created": "Created a job",
+  "run.completed": "Run completed",
 };
 
 /** A readable label for an audit action. An unknown action shows as words. */

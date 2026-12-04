@@ -74,7 +74,7 @@ export function AuditLog() {
           <LoadingState label="Loading the audit log" />
         ) : entries.length === 0 ? (
           <p className={styles.meta}>
-            {filter === "" ? "The audit log of the org is empty." : "No entries of this kind."}
+            {filter === "" ? "The audit log of the org has no events. To see the runs, choose Runs." : "No entries of this kind."}
           </p>
         ) : (
           <ul className={styles.entries}>

@@ -277,6 +277,12 @@ def test_sign_up_is_closed_unless_it_is_opened() -> None:
     assert opened.signup.blocked_domains == ("spam.test", "x.test")
 
 
+def test_the_internal_emails_are_read_and_checked() -> None:
+    assert settings(SAMA_INTERNAL_EMAILS="@corp.test").signup.is_internal("ana@corp.test")
+    with pytest.raises(SettingsError, match="SAMA_INTERNAL_EMAILS"):
+        settings(SAMA_INTERNAL_EMAILS="not a domain")
+
+
 def test_the_region_has_a_default_and_can_be_set() -> None:
     s = settings()
     assert (s.regions.home, s.regions.known()) == ("ap-south-1", ["ap-south-1"])
