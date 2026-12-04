@@ -26,15 +26,23 @@ pytestmark = pytest.mark.filterwarnings("ignore::ResourceWarning")
 DOC = Path(__file__).resolve().parents[2] / "docs" / "architecture.md"
 
 
+HEADINGS = ("**7-day activation rate.**", "**7-day return use.**")
+
+
 def _queries() -> list[str]:
+    """The first SQL block after each heading of ``HEADINGS``, in Section 18.4."""
     text = DOC.read_text(encoding="utf-8")
     section = text[text.index("### 18.4 ") : text.index("## 19. ")]
-    queries = re.findall(r"```sql\n(.*?)```", section, re.DOTALL)
-    assert len(queries) == 2, "Section 18.4 has the activation and the return-use query"
-    return [
-        query.replace(":period_start", "now() - interval '60 days'").replace(":period_end", "now()")
-        for query in queries
-    ]
+    queries = []
+    for heading in HEADINGS:
+        found = re.search(r"```sql\n(.*?)```", section[section.index(heading) :], re.DOTALL)
+        assert found is not None, f"no SQL after {heading}"
+        queries.append(
+            found[1]
+            .replace(":period_start", "now() - interval '60 days'")
+            .replace(":period_end", "now()")
+        )
+    return queries
 
 
 HUMAN = {"kind": "chat", "compact": False, "unattended": False, "human_origin": True}
