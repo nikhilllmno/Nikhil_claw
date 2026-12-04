@@ -8674,6 +8674,9 @@ audit row `org.created`. Guards against abuse:
 - The name has 1 to 100 characters. The optional slug has 3 to 48 characters (`a-z`, `0-9`,
   and `-`, with no `-` at the start or the end) and is not a reserved word. Without a slug, sama makes one from the name and adds
   a short random suffix when it is taken.
+- The org is internal (`orgs.is_internal`, Section 18.4) when the verified email of the
+  creator matches `SAMA_INTERNAL_EMAILS` or the built-in pattern of the e2e test users. The
+  audit row `org.created` has `internal` (true or false).
 
 **Plans.** `sama.orgs.plans` is the seam for M6.6 (billing) and M6.9. A `Plan` has a name,
 a member cap, an invite cap per day, the org limits (Section 4.3), and the run budget of the
@@ -9592,7 +9595,9 @@ runs new ids, so in id order they would hide the admin events.
 **Internal orgs.** `orgs.is_internal` marks an org of the operator team or of test traffic.
 The metrics leave these orgs out. `bootstrap` (Section 19.4) makes an internal org, and
 migration `0053` marks each org without `created_by_auth_user_id` (the orgs of `bootstrap`). A
-sign-up org is not internal. An operator changes the flag with
+sign-up org is internal when the verified email of its creator matches `SAMA_INTERNAL_EMAILS`
+or the built-in pattern `sama-e2e+*@example.com` of the live e2e tests (Section 17.2). Other
+sign-up orgs are not internal. An operator changes the flag with
 `python -m sama.admin internal set --org <id> --on|--off`. The change writes the audit row
 `org.internal_changed`.
 
@@ -9780,6 +9785,7 @@ the start with a message that names the variable but not its value.
 | `SAMA_SENDGRID_API_KEY`, `SAMA_EMAIL_FROM` | No | Email delivery of jobs (Section 12.1). Without both, an `email:` delivery fails. |
 | `SAMA_SIGNUP` | No | `open` lets a user with a confirmed email make an org. The default, `invite_only`, adds users only with an invite (Section 17.2). |
 | `SAMA_SIGNUP_BLOCKED_DOMAINS` | No | More email domains that cannot make an org, comma-separated (Section 17.2). |
+| `SAMA_INTERNAL_EMAILS` | No | The team and test creators whose new org is internal (`orgs.is_internal`, Section 18.4), comma-separated. A value is `name@domain` (one address), `prefix*@domain` (a local part that starts with `prefix`, on that domain only), or `domain` (the domain and its subdomains). `sama-e2e+*@example.com`, the e2e test users, is always in the list. A value in another form stops the start. |
 | `SAMA_EXTENSION_IDS` | No | The Chrome extension ids that may open the extension WebSocket (Section 14.2.1). Without it, every `chrome-extension://` origin may connect with a valid token. |
 | `SAMA_REGION`, `SAMA_REGION_URLS` | No | The home region of the deployment (default `ap-south-1`) and the `region=url` pairs of the other regions (Section 17.3) |
 | `SAMA_STRIPE_SECRET_KEY`, `SAMA_STRIPE_WEBHOOK_SECRET` | No | Billing (Section 17.5). Without both, or when Stripe refuses the key at start, billing is off and the plans add no model quota. |

@@ -63,6 +63,49 @@ def domain_of(email: str) -> str:
     return email.rpartition("@")[2]
 
 
+DEFAULT_INTERNAL_EMAILS: Final = ("sama-e2e+*@example.com",)
+"""The addresses of test traffic that always make an internal org (Section 18.4): the users
+of the live e2e tests (``e2e/lib/names.ts``). ``SAMA_INTERNAL_EMAILS`` adds more."""
+
+_DOMAIN: Final = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?\.[a-z]{2,63}")
+_LOCAL: Final = re.compile(r"[^@\s*]{1,64}")
+
+
+def internal_email_pattern(value: str) -> str | None:
+    """The pattern in lower case, or ``None`` if it is not valid. Three forms:
+    ``name@example.com`` (one address), ``prefix*@example.com`` (a local part that starts with
+    ``prefix``, on that domain only), and ``example.com`` or ``@example.com`` (the domain and its
+    subdomains). ``*`` is the only wildcard, and only at the end of the local part."""
+    pattern = value.strip().lower()
+    local, at, domain = pattern.rpartition("@")
+    if not _DOMAIN.fullmatch(domain):
+        return None
+    if not at or not local:
+        return domain
+    prefix = local.removesuffix("*")
+    return pattern if _LOCAL.fullmatch(prefix) else None
+
+
+def is_internal_email(email: str, patterns: Iterable[str]) -> bool:
+    """True if ``email`` matches one of the patterns of ``internal_email_pattern``."""
+    email = email.strip().lower()
+    local, _, domain = email.rpartition("@")
+    for pattern in patterns:
+        if "@" not in pattern:
+            if blocked_domain(email, (pattern,)):
+                return True
+            continue
+        want_local, _, want_domain = pattern.rpartition("@")
+        if domain != want_domain:
+            continue
+        if want_local.endswith("*"):
+            if local.startswith(want_local[:-1]):
+                return True
+        elif local == want_local:
+            return True
+    return False
+
+
 def blocked_domain(email: str, blocked: Iterable[str]) -> bool:
     """True if the domain of ``email``, or a parent domain, is in ``blocked``."""
     names = set(blocked)

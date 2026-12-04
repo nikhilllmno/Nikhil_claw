@@ -33,7 +33,15 @@ from sama.db.models import (
     Workspace,
 )
 from sama.orgs import permissions
-from sama.orgs.emails import DISPOSABLE_DOMAINS, EmailCheck, blocked_domain, normalize_email
+from sama.orgs.emails import (
+    DEFAULT_INTERNAL_EMAILS,
+    DISPOSABLE_DOMAINS,
+    EmailCheck,
+    blocked_domain,
+    internal_email_pattern,
+    is_internal_email,
+    normalize_email,
+)
 from sama.orgs.plans import SIGNUP_PLAN, limits_for, plan_of
 from sama.tenancy.access import Grants, load_grants
 from sama.tenancy.regions import home_regions, member_user_id
@@ -64,7 +72,8 @@ class OrgError(Exception):
 
 
 class SignupPolicy(BaseModel):
-    """The settings of self-serve sign-up (``SAMA_SIGNUP``, ``SAMA_SIGNUP_BLOCKED_DOMAINS``)."""
+    """The settings of self-serve sign-up (``SAMA_SIGNUP``, ``SAMA_SIGNUP_BLOCKED_DOMAINS``,
+    ``SAMA_INTERNAL_EMAILS``)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -79,6 +88,14 @@ class SignupPolicy(BaseModel):
     orgs_per_hour: int = Field(default=50, ge=1)
     """All the orgs that sign-up made in the last hour, for every user."""
     invite_days: int = Field(default=7, ge=1, le=30)
+    internal_emails: tuple[str, ...] = DEFAULT_INTERNAL_EMAILS
+    """The creators whose new org is internal (``orgs.is_internal``, Section 18.4): the team and
+    the test users. The forms are those of ``internal_email_pattern``. The default has the users
+    of the live e2e tests, and ``SAMA_INTERNAL_EMAILS`` adds more."""
+
+    def is_internal(self, email: str) -> bool:
+        """True if an org that ``email`` makes is internal."""
+        return is_internal_email(email, self.internal_emails)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> SignupPolicy:
@@ -91,7 +108,23 @@ class SignupPolicy(BaseModel):
             for name in env.get("SAMA_SIGNUP_BLOCKED_DOMAINS", "").split(",")
             if name.strip()
         )
-        return cls(mode="open" if mode == "open" else "invite_only", blocked_domains=domains)
+        internal: list[str] = list(DEFAULT_INTERNAL_EMAILS)
+        for value in env.get("SAMA_INTERNAL_EMAILS", "").split(","):
+            if not value.strip():
+                continue
+            pattern = internal_email_pattern(value)
+            if pattern is None:
+                raise ValueError(
+                    "SAMA_INTERNAL_EMAILS must be a comma-separated list of name@domain, "
+                    "prefix*@domain, or domain"
+                )
+            if pattern not in internal:
+                internal.append(pattern)
+        return cls(
+            mode="open" if mode == "open" else "invite_only",
+            blocked_domains=domains,
+            internal_emails=tuple(internal),
+        )
 
 
 def hash_token(token: str) -> bytes:
@@ -247,6 +280,8 @@ class OrgService:
         if slug is not None and (not _SLUG.fullmatch(slug) or slug in RESERVED_SLUGS):
             raise OrgError(422, "the slug is not valid or is reserved")
         plan = SIGNUP_PLAN
+        # A test or team creator makes an internal org: the product metrics leave it out.
+        internal = policy.is_internal(email)
         async with self._engine.begin() as connection:
             await connection.execute(
                 text("SELECT pg_advisory_xact_lock(:key)"), {"key": _CREATE_LOCK}
@@ -262,6 +297,7 @@ class OrgService:
                         plan=plan.name,
                         limits=limits_for(plan, None, quotas=self._plan_quotas()),
                         created_by_auth_user_id=auth_user_id,
+                        is_internal=internal,
                         # A new org is in the home region of the deployment (Section 17.3).
                         region=home_regions().home,
                     )
@@ -304,7 +340,7 @@ class OrgService:
                 "org.created",
                 "org",
                 org_id,
-                {"slug": slug, "plan": plan.name, "via": "signup"},
+                {"slug": slug, "plan": plan.name, "via": "signup", "internal": internal},
             )
         return {
             "id": str(org_id),
