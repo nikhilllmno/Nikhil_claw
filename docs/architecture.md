@@ -9718,8 +9718,8 @@ failed first run blocks activation.
 - Cohort: the orgs with `is_internal = false` that were created in the report period, and
   whose first 7 days ended (`created_at <= now() - 7 days`).
 - Ended qualifying run: a `run.completed`, `run.failed`, or `run.cancelled` row with the
-  filters of the activation rate (`kind` = `chat`, `compact` = false, `unattended` = false),
-  in `[created_at, created_at + 7 days)` of the org.
+  filters of the activation rate (`kind` = `chat`, `compact` = false, `unattended` = false,
+  `human_origin` = true), in `[created_at, created_at + 7 days)` of the org.
 - First qualifying run: the ended qualifying run of the org with the earliest `created_at` (the
   end of the run). The row `id` breaks a tie.
 - Numerator: the cohort orgs whose first qualifying run is `run.failed` or `run.cancelled`.
@@ -9742,6 +9742,7 @@ WITH cohort AS (
       AND a.details->>'kind' = 'chat'
       AND NOT (a.details->>'compact')::boolean
       AND NOT (a.details->>'unattended')::boolean
+      AND (a.details->>'human_origin')::boolean
       AND a.created_at >= c.created_at AND a.created_at < c.created_at + interval '7 days'
 ), firsts AS (
     SELECT org_id, action, failure_code FROM ended WHERE n = 1
@@ -9760,7 +9761,9 @@ To see the causes, replace the last `SELECT` with
 **Per-org run failure rate.** This rate shows the orgs where many runs fail.
 
 - Population: the orgs with `is_internal = false`.
-- Runs: the ended qualifying runs (the filters above) that ended in the report period.
+- Runs: the ended runs with `kind` = `chat`, `compact` = false, and `unattended` = false that
+  ended in the report period. This operational rate also counts the runs of an org API key
+  (no `human_origin` filter), because their failures matter to the org too.
 - Numerator, per org: the `run.failed` and `run.cancelled` rows.
 - Denominator, per org: all ended qualifying runs.
 - An org with fewer than `:min_runs` ended runs (5 is a good start) has no rate: the sample is
