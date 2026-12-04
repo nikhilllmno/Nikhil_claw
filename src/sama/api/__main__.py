@@ -17,6 +17,9 @@ Environment:
   (Section 17.2). The default, ``invite_only``, adds users only with an invite.
 - ``SAMA_SIGNUP_BLOCKED_DOMAINS``: optional. More email domains that cannot make an org,
   comma-separated.
+- ``SAMA_INTERNAL_EMAILS``: optional. The team and test creators whose new org is internal
+  (``orgs.is_internal``, Section 18.4), comma-separated: ``name@domain``, ``prefix*@domain``, or
+  ``domain``. The users of the live e2e tests (``sama-e2e+*@example.com``) are always internal.
 - ``SAMA_EXTENSION_IDS``: optional. The ids of the Chrome extensions that may open the
   extension channel (``/channels/chrome/ws``), comma-separated. Without it, any
   ``chrome-extension://`` origin may open it. The channel always needs a valid access token.

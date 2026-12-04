@@ -54,7 +54,11 @@ def emails() -> FakeEmails:
 
 @pytest.fixture
 def policy() -> SignupPolicy:
-    return SignupPolicy(mode="open", blocked_domains=("blocked.test",))
+    return SignupPolicy(
+        mode="open",
+        blocked_domains=("blocked.test",),
+        internal_emails=(*SignupPolicy().internal_emails, "team.test"),
+    )
 
 
 @pytest.fixture
@@ -136,6 +140,34 @@ async def test_sign_up_is_closed_by_default(client: httpx.AsyncClient) -> None:
     assert "closed" in response.json()["detail"]
 
 
+@pytest.mark.parametrize(
+    ("email", "internal"),
+    [
+        ("sama-e2e+2612041800-ab12-owner@example.com", True),
+        ("lead@team.test", True),
+        ("lead@eu.team.test", True),
+        ("lead@customer.test", False),
+    ],
+)
+async def test_a_test_or_team_creator_makes_an_internal_org(
+    web: httpx.AsyncClient, engine: AsyncEngine, world: World, email: str, internal: bool
+) -> None:
+    """Section 18.4: the orgs of the live e2e tests and of the team stay out of the metrics."""
+    org = await new_org(web, world.person(email), "Acme")
+    org_id = uuid.UUID(org["id"])
+    async with engine.connect() as connection:
+        flag = await connection.scalar(select(Org.is_internal).where(Org.id == org_id))
+        details = await connection.scalar(
+            select(AuditEntry.details).where(
+                AuditEntry.org_id == org_id, AuditEntry.action == "org.created"
+            )
+        )
+    assert flag is internal
+    assert details is not None
+    assert details["internal"] is internal
+    assert email not in str(details)
+
+
 async def test_a_verified_user_makes_an_org_and_owns_it(
     web: httpx.AsyncClient, engine: AsyncEngine, world: World
 ) -> None:
@@ -172,6 +204,11 @@ async def test_a_verified_user_makes_an_org_and_owns_it(
     assert budget == dict(FREE.run_budget)
     assert soul == DEFAULT_SOUL  # M8.5
     assert actions == ["org.created"]
+    async with engine.connect() as connection:
+        internal = await connection.scalar(
+            select(Org.is_internal).where(Org.id == uuid.UUID(org["id"]))
+        )
+    assert internal is False  # A customer org counts in the product metrics (Section 18.4).
     # The same name again gets a free slug.
     again = await new_org(web, ana, "Acme Labs")
     assert again["slug"].startswith("acme-labs-")

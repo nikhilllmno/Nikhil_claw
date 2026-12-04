@@ -8674,6 +8674,9 @@ audit row `org.created`. Guards against abuse:
 - The name has 1 to 100 characters. The optional slug has 3 to 48 characters (`a-z`, `0-9`,
   and `-`, with no `-` at the start or the end) and is not a reserved word. Without a slug, sama makes one from the name and adds
   a short random suffix when it is taken.
+- The org is internal (`orgs.is_internal`, Section 18.4) when the verified email of the
+  creator matches `SAMA_INTERNAL_EMAILS` or the built-in pattern of the e2e test users. The
+  audit row `org.created` has `internal` (true or false).
 
 **Plans.** `sama.orgs.plans` is the seam for M6.6 (billing) and M6.9. A `Plan` has a name,
 a member cap, an invite cap per day, the org limits (Section 4.3), and the run budget of the
@@ -9631,7 +9634,9 @@ they would hide the admin events.
 **Internal orgs.** `orgs.is_internal` marks an org of the operator team or of test traffic.
 The metrics leave these orgs out. `bootstrap` (Section 19.4) makes an internal org, and
 migration `0053` marks each org without `created_by_auth_user_id` (the orgs of `bootstrap`). A
-sign-up org is not internal. An operator changes the flag with
+sign-up org is internal when the verified email of its creator matches `SAMA_INTERNAL_EMAILS`
+or the built-in pattern `sama-e2e+*@example.com` of the live e2e tests (Section 17.2). Other
+sign-up orgs are not internal. An operator changes the flag with
 `python -m sama.admin internal set --org <id> --on|--off`. The change writes the audit row
 `org.internal_changed`.
 
@@ -9639,11 +9644,13 @@ sign-up org is not internal. An operator changes the flag with
 
 - Cohort: the orgs with `is_internal = false` that were created in the report period, and
   whose first 7 days ended (`created_at <= now() - 7 days`).
-- Qualifying run: a `run.completed` row with `kind` = `chat`, `compact` = false, and
-  `unattended` = false. A person, or a client of the person with an org API key, asked for the
-  run. A job, a trigger, a workflow, a delegated run, and a background review do not count.
-  `human_origin` = true is a narrower cut (web app and chat channels only). It is reliable
-  only for runs from 2026-11-23.
+- Qualifying run: a `run.completed` row with `kind` = `chat`, `compact` = false,
+  `unattended` = false, and `human_origin` = true. A person started the run in the web app or
+  a chat channel (Telegram, Slack, WhatsApp, or email). A run of an org API key, a job, a
+  trigger, a workflow, a delegated run, and a background review do not count (decision of
+  2026-12-04, a default that the owner did not confirm yet).
+- `runs.human_origin` exists since migration `0049` (2026-11-23). An older run has false, also
+  a run from the web app, so use report periods that start on 2026-11-23 or later.
 - Numerator: the cohort orgs with a qualifying run in `[created_at, created_at + 7 days)`.
 - Denominator: the cohort orgs.
 
@@ -9660,6 +9667,7 @@ WITH cohort AS (
       AND a.details->>'kind' = 'chat'
       AND NOT (a.details->>'compact')::boolean
       AND NOT (a.details->>'unattended')::boolean
+      AND (a.details->>'human_origin')::boolean
       AND a.created_at >= c.created_at AND a.created_at < c.created_at + interval '7 days'
 )
 SELECT count(*) AS cohort_orgs,
@@ -9685,6 +9693,7 @@ WITH cohort AS (
       AND a.details->>'kind' = 'chat'
       AND NOT (a.details->>'compact')::boolean
       AND NOT (a.details->>'unattended')::boolean
+      AND (a.details->>'human_origin')::boolean
       AND a.created_at >= c.created_at
 ), firsts AS (
     SELECT q.org_id, min(q.created_at) AS first_at
@@ -9893,6 +9902,7 @@ the start with a message that names the variable but not its value.
 | `SAMA_SENDGRID_API_KEY`, `SAMA_EMAIL_FROM` | No | Email delivery of jobs (Section 12.1). Without both, an `email:` delivery fails. |
 | `SAMA_SIGNUP` | No | `open` lets a user with a confirmed email make an org. The default, `invite_only`, adds users only with an invite (Section 17.2). |
 | `SAMA_SIGNUP_BLOCKED_DOMAINS` | No | More email domains that cannot make an org, comma-separated (Section 17.2). |
+| `SAMA_INTERNAL_EMAILS` | No | The team and test creators whose new org is internal (`orgs.is_internal`, Section 18.4), comma-separated. A value is `name@domain` (one address), `prefix*@domain` (a local part that starts with `prefix`, on that domain only), or `domain` (the domain and its subdomains). `sama-e2e+*@example.com`, the e2e test users, is always in the list. A value in another form stops the start. |
 | `SAMA_EXTENSION_IDS` | No | The Chrome extension ids that may open the extension WebSocket (Section 14.2.1). Without it, every `chrome-extension://` origin may connect with a valid token. |
 | `SAMA_REGION`, `SAMA_REGION_URLS` | No | The home region of the deployment (default `ap-south-1`) and the `region=url` pairs of the other regions (Section 17.3) |
 | `SAMA_STRIPE_SECRET_KEY`, `SAMA_STRIPE_WEBHOOK_SECRET` | No | Billing (Section 17.5). Without both, or when Stripe refuses the key at start, billing is off and the plans add no model quota. |

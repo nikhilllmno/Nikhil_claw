@@ -236,7 +236,8 @@ class ControlPlaneSettings:
     """The sama repository that ``sama_pr`` changes (``SAMA_SELF_REPO``, ``<owner>/<name>``,
     Section 15.2)."""
     signup: SignupPolicy = field(default_factory=SignupPolicy)
-    """Self-serve sign-up (``SAMA_SIGNUP``, ``SAMA_SIGNUP_BLOCKED_DOMAINS``, Section 17.2)."""
+    """Self-serve sign-up (``SAMA_SIGNUP``, ``SAMA_SIGNUP_BLOCKED_DOMAINS``, Section 17.2) and
+    the internal creators (``SAMA_INTERNAL_EMAILS``, Section 18.4)."""
     regions: Regions = field(default_factory=Regions)
     """The home region of the deployment (``SAMA_REGION``) and the web address of the
     deployment of each other region (``SAMA_REGION_URLS``), Section 17.3."""
