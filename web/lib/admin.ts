@@ -87,6 +87,8 @@ const AUDIT_LABELS: Record<string, string> = {
   "skill.restore": "Restored a skill",
   "job.created": "Created a job",
   "run.completed": "Run completed",
+  "run.failed": "Run failed",
+  "run.cancelled": "Run cancelled",
 };
 
 /** A readable label for an audit action. An unknown action shows as words. */

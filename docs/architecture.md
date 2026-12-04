@@ -8845,6 +8845,9 @@ log of the org, so the control plane logs it instead.
 - A user delete also ends the open runs that the user started in shared sessions. A queued or
   paused run is cancelled. A running run blocks the delete, as above. A run with no user has
   no user limits (the live authority, Section 16.6), so a run of a deleted user must not go on.
+  In the same transaction, each cancelled run gets the audit row `run.cancelled` with
+  `ended_by` = `user_deleted` (Section 18.4). These rows stay after the delete, like the
+  `user.deleted` row.
 - An org delete removes the org row, and every table cascades. It sets `sama.audit_purge`, so
   the audit log of the org goes too (Section 17.1). The vault rows cascade too, so the org
   keys go in the same transaction. A vault cache in another process can keep a key for its
@@ -9621,8 +9624,9 @@ the data from before the deploy has fewer failed runs than there were.
 
 **Admin > Audit log.** The org admin sees the `run.` rows in the audit log, but only with the
 filter "Runs" (`action=run.`). Without a filter (the web app calls it "All events except runs"),
-`GET /orgs/{org_id}/audit` leaves them out. Each run has a row, and the backfill gives the past
-runs new ids, so in id order they would hide the admin events.
+`GET /orgs/{org_id}/audit` leaves them out. Each ended run has a row (`run.completed`,
+`run.failed`, or `run.cancelled`), and the backfill gives the past runs new ids, so in id order
+they would hide the admin events.
 
 **Internal orgs.** `orgs.is_internal` marks an org of the operator team or of test traffic.
 The metrics leave these orgs out. `bootstrap` (Section 19.4) makes an internal org, and

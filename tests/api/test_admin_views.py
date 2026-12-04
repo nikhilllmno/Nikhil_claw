@@ -241,8 +241,8 @@ async def test_the_run_rows_are_only_in_the_runs_filter(
     they sort above the admin events. Without a filter, the admin events stay visible."""
     headers = await admin(engine, tenant, role="owner")
     await add_audit(engine, tenant, "member.role_changed")
-    for _ in range(3):
-        await add_audit(engine, tenant, "run.completed", kind="chat")
+    for action in ("run.completed", "run.failed", "run.cancelled"):
+        await add_audit(engine, tenant, action, kind="chat")
     await add_audit(engine, tenant, "runtime.changed")
 
     every = (await client.get(f"/orgs/{tenant.org}/audit?limit=2", headers=headers)).json()
@@ -257,12 +257,12 @@ async def test_the_run_rows_are_only_in_the_runs_filter(
             f"/orgs/{tenant.org}/audit?actor_user_id={tenant.ids['mia']}", headers=headers
         )
     ).json()
-    assert "run.completed" not in [e["action"] for e in mine["entries"]]
+    assert not [e for e in mine["entries"] if e["action"].startswith("run.")]
 
     runs = (
         await client.get(f"/orgs/{tenant.org}/audit?action=run.&limit=2", headers=headers)
     ).json()
-    assert [e["action"] for e in runs["entries"]] == ["run.completed", "run.completed"]
+    assert [e["action"] for e in runs["entries"]] == ["run.cancelled", "run.failed"]
     more = (
         await client.get(
             f"/orgs/{tenant.org}/audit?action=run.&before={runs['next_before']}", headers=headers
