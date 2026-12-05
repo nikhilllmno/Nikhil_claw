@@ -9656,12 +9656,15 @@ the start with a message that names the variable but not its value.
 | `SAMA_MOA_MAX_COST_USD` | No | The cost cap of one `moa` call, above 0 and at most 5. Default: `0.50` (Section 10.2.2). |
 | `BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID` | No | The cloud browser (Section 14.1). With both, the browser tools have the `cloud` target, and it is the default target. Without them, the tools have only `my_chrome` (Section 14.2.2). The key is a setting of the process; it is not in the vault yet. |
 | `SAMA_BROWSER_TASK_MODEL` | No | The Anthropic model of the browser sub-agent (Section 14.1, M5.6). Default `claude-sonnet-5-5`. It must have a price in the price table, else the process does not start. |
+| `SAMA_BROWSERBASE_RECORD` | No | `1` turns on the session recording and the session logs of Browserbase, for a test (Section 14.1, M5.3). They are off by default, because a recording can show a page with a login, and a log can keep a form with a password. |
 | `COMPOSIO_API_KEY` | No | The Composio connectors (Section 10.3). An org key in the vault (`composio_api_key`) comes first. Without both, a Composio connection cannot start. |
 | `SAMA_COMPOSIO_WEBHOOK_SECRET` | No | The signing secret of the Composio webhook subscription of the sama project (Section 12.2). An org secret in the vault (`composio_webhook_secret`) comes first. Without both, sama refuses Composio events. |
 | `SAMA_CONNECTORS_DIR` | No | The folder of the connector catalog. The image sets `/opt/sama/connectors/catalog`. |
 | `SAMA_CONNECTOR_HOST_TEMPLATE` | No | The E2B template of the connector hosts of stdio MCP servers (Section 10.3.2). Default: `base`. |
 | `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | No | Traces |
 | `SAMA_ALERT_SLACK_WEBHOOK_URL` | No | Error rate alerts |
+| `SAMA_LOG_FORMAT` | No | The log format of each service (Section 18.1). `text` gives plain lines for a terminal. Default: `json`, one JSON object per line. |
+| `SAMA_LOG_LEVEL` | No | The log level of each service, for example `debug` or `warning` (Section 18.1). Default: `INFO`. |
 | `SAMA_GITHUB_APP_ID`, `SAMA_GITHUB_APP_SLUG`, `SAMA_GITHUB_CLIENT_ID`, `SAMA_GITHUB_APP_PRIVATE_KEY`, `SAMA_GITHUB_CLIENT_SECRET` | No | The sama GitHub App (Section 19.5). With `SAMA_GITHUB_APP_ID`, all five are required. The private key can have `\n` in place of its line breaks. Without them, the git proxy and the pull request tools are off. |
 | `SAMA_SELF_REPO` | No | The sama repository of `sama_pr`, as `<owner>/<name>` (Section 15.2.1). Default: `nikhilllmno/Nikhil_claw`. |
 | `SAMA_SENDGRID_API_KEY`, `SAMA_EMAIL_FROM` | No | Email delivery of jobs (Section 12.1). Without both, an `email:` delivery fails. |
@@ -9672,6 +9675,7 @@ the start with a message that names the variable but not its value.
 | `SAMA_STRIPE_SECRET_KEY`, `SAMA_STRIPE_WEBHOOK_SECRET` | No | Billing (Section 17.5). Without both, or when Stripe refuses the key at start, billing is off and the plans add no model quota. |
 | `SAMA_STRIPE_ALLOW_LIVE` | No | `true` accepts a live Stripe key. Without it, a live key turns billing off. |
 | `SAMA_DB_POOL_SIZE`, `SAMA_DB_POOL_OVERFLOW`, `SAMA_DB_POOL_TIMEOUT_S`, `SAMA_DB_POOL_RECYCLE_S`, `SAMA_DB_POOL_PREWARM`, `SAMA_DB_POOL_WARN_MS` | No | The database pool of the process (Section 4.4). Defaults: 5, 2, 30, 1800, 4, 100. Two processes must fit the connections of the Supabase session pooler (30 on staging and production since 2026-11-23; `deploy/fly.*.toml` set 10 and 4). |
+| `SAMA_DB_PREPARED_STATEMENTS` | No | Only a guard (Section 4.4). `off` stops the start, because the pool and the code use prepared statements, and the transaction pooler (port 6543) does not keep them. Use the session pooler (port 5432) or a direct connection. |
 | `SAMA_WEB_ORIGINS`, `SAMA_ENVIRONMENT`, `SAMA_TRACE_CONTENT`, `SAMA_SUPABASE_JWT_SECRET`, `SAMA_SANDBOX_TEMPLATE`, `SAMA_SANDBOX_ALLOW_OUT`, `SAMA_WORKER_CONCURRENCY`, `SAMA_VISION_MODEL` | No | See the module doc of `sama.controlplane.__main__` |
 | `SAMA_RUNNER_KEEP_S` | No | How long a warm runner stays alive after a run that ended well, in seconds (default 600). It keeps the CLI and the MCP connections of the session for the next run (Section 4.4). `0` turns the kept runtime off. |
 
