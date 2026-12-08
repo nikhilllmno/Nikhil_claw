@@ -2,9 +2,10 @@
 
 A cloud agent engine with Hermes-level features, built on the Claude Agent SDK and the OpenAI Agents SDK.
 
-Status: M1 (core engine) in progress. The runtime contract, the fake runtime, the Claude
-Agent SDK adapter, the conformance suite, the database with row-level security, the
-sandbox providers with the runner, the model proxy, and the MCP tool server are done.
+Status: M1 (core engine) to M7 (parity and power use) are done. In M8 (seamless use), M8.1
+(seamless connections), M8.2 (web app like Claude Code and Codex), M8.3 (visible browser), and
+M8.5 (assistant behavior like Claude Code) are done. The [roadmap](docs/roadmap.md) has each
+item, its notes, and the steps that a person must still do.
 
 ## Development
 
