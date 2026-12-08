@@ -5,7 +5,7 @@
 | Status | Draft v0.4, 2026-11-21 |
 | Source | Hermes Agent, commit `0e8e4216` (MIT, Copyright (c) 2025 Nous Research) |
 | Design | [`architecture.md`](architecture.md) (sections are linked as §N) |
-| Plan | [`roadmap.md`](roadmap.md) (milestones M1 to M6) |
+| Plan | [`roadmap.md`](roadmap.md) (milestones M1 to M8) |
 
 This document lists the Hermes features, where they live in Hermes, and what sama does for
 each one. Hermes paths are relative to the Hermes repository root.
